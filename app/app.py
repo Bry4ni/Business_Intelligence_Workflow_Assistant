@@ -13,7 +13,6 @@ Configuration (environment variables, a .env file, or Streamlit secrets):
 import hashlib
 import logging
 import os
-import re
 import sys
 import tempfile
 
@@ -21,12 +20,12 @@ import google.generativeai as genai
 import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
-from fpdf import FPDF
 
 # Make the sibling `module` package importable regardless of where the app is launched from.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from module.charts import render_chart, standard_charts  # noqa: E402
 from module.data_utils import infer_column_roles, load_and_clean_data  # noqa: E402
+from module.reporting import build_pdf  # noqa: E402
 from module.insight_engine import (  # noqa: E402
     InsightError,
     analyze_dataframe,
@@ -120,53 +119,6 @@ def load_dataframe(file_bytes: bytes, suffix: str) -> pd.DataFrame:
 @st.cache_data(show_spinner="Inferring column roles...", max_entries=10, ttl=3600)
 def get_column_roles(df: pd.DataFrame, _api_key: str) -> dict:
     return infer_column_roles(df, _api_key)
-
-
-_PDF_REPLACEMENTS = {
-    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-    "\u2013": "-", "\u2014": "-", "\u2022": "-", "\u2026": "...",
-}
-
-
-def pdf_safe(text: str) -> str:
-    """Strip markdown and make text safe for the PDF's built-in Latin-1 font."""
-    for old, new in _PDF_REPLACEMENTS.items():
-        text = text.replace(old, new)
-    text = re.sub(r"^#+\s*", "", text, flags=re.MULTILINE)
-    text = text.replace("**", "").replace("`", "")
-    return text.encode("latin-1", "replace").decode("latin-1")
-
-
-def build_pdf(summary: str, charts: list) -> bytes:
-    """Build the PDF report fully in memory (temp image files are removed immediately)."""
-    pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.add_page()
-    pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(0, 10, "Business Intelligence Report")
-    pdf.ln(12)
-    pdf.set_font("Helvetica", "", 12)
-    pdf.multi_cell(0, 8, pdf_safe(summary))
-
-    for png_bytes, title in charts:
-        pdf.add_page()
-        pdf.set_font("Helvetica", "B", 14)
-        pdf.cell(0, 10, pdf_safe(title))
-        pdf.ln(12)
-        tmp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as tmp:
-                tmp.write(png_bytes)
-                tmp_path = tmp.name
-            pdf.image(tmp_path, w=180)
-        finally:
-            if tmp_path and os.path.exists(tmp_path):
-                os.remove(tmp_path)
-
-    out = pdf.output()  # fpdf2 returns a bytearray (the legacy `fpdf` package does not)
-    if not isinstance(out, (bytes, bytearray)) or not out:
-        raise RuntimeError("PDF export needs the 'fpdf2' package (pip uninstall fpdf && pip install fpdf2).")
-    return bytes(out)
 
 
 def run_analysis(df: pd.DataFrame, roles: dict, user_prompt: str, instruction: str):
