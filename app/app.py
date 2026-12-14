@@ -11,10 +11,8 @@ Configuration (environment variables, a .env file, or Streamlit secrets):
 """
 
 import hashlib
-import json
 import logging
 import os
-import random
 import re
 import sys
 import tempfile
@@ -28,10 +26,12 @@ from fpdf import FPDF
 # Make the sibling `module` package importable regardless of where the app is launched from.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from module.charts import render_chart, standard_charts  # noqa: E402
-from module.data_utils import (  # noqa: E402
-    clean_gemini_json,
-    infer_column_roles,
-    load_and_clean_data,
+from module.data_utils import infer_column_roles, load_and_clean_data  # noqa: E402
+from module.insight_engine import (  # noqa: E402
+    InsightError,
+    analyze_dataframe,
+    ask_gemini as _ask_gemini,
+    generate_sample_question,
 )
 
 # --------------------------------------------------------------------------- #
@@ -100,9 +100,7 @@ def ask_gemini(prompt: str) -> str:
     if used >= MAX_CALLS_PER_SESSION:
         raise RuntimeError("AI request limit reached for this session. Please try again later.")
     st.session_state["ai_calls"] = used + 1
-    model = genai.GenerativeModel(MODEL_NAME)
-    response = model.generate_content(prompt, request_options={"timeout": 90})
-    return response.text.strip()
+    return _ask_gemini(prompt)
 
 
 @st.cache_data(show_spinner="Reading file...", max_entries=10, ttl=3600)
@@ -122,66 +120,6 @@ def load_dataframe(file_bytes: bytes, suffix: str) -> pd.DataFrame:
 @st.cache_data(show_spinner="Inferring column roles...", max_entries=10, ttl=3600)
 def get_column_roles(df: pd.DataFrame, _api_key: str) -> dict:
     return infer_column_roles(df, _api_key)
-
-
-def generate_random_prompt(language: str) -> str:
-    """Ask Gemini for a handful of business questions and pick one at random."""
-    cfg = LANGUAGES[language]
-    prompt = f"""
-You are an intelligent multilingual business analyst.
-
-{cfg['instruction']}
-
-Given the instruction:
-"{cfg['default_prompt']}"
-
-Generate 5 diverse and useful business prompts related to a dataset (e.g. sales, finance, marketing, churn).
-
-Respond ONLY in raw JSON list format like:
-[
-"Prompt 1",
-"Prompt 2",
-"Prompt 3"
-]
-"""
-    raw = ask_gemini(prompt)
-    cleaned = raw.replace("“", '"').replace("”", '"').replace("‘", "'").replace("’", "'")
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned.strip())
-    prompts = json.loads(cleaned)
-    if not (isinstance(prompts, list) and prompts and all(isinstance(p, str) for p in prompts)):
-        raise ValueError("Gemini did not return a list of prompts.")
-    return random.choice(prompts)
-
-
-def build_analysis_prompt(df: pd.DataFrame, roles: dict, user_prompt: str, instruction: str) -> str:
-    sample = json.loads(df.head(10).to_json(orient="records", date_format="iso", force_ascii=False))
-    return f"""
-{instruction}
-
-You are a multilingual business analyst.
-
-Using the sample data and column role hints below, analyze the uploaded dataset and respond in JSON format.
-Use ONLY column names that exist in the data: {json.dumps(list(df.columns), ensure_ascii=False)}
-
-**User Prompt**: {user_prompt.strip()}
-
-Respond ONLY in this JSON format ("hue" is optional):
-{{
-  "summary": "...",
-  "charts": [
-    {{
-      "chart_type": "bar" | "line" | "pie",
-      "x": "...",
-      "y": "...",
-      "hue": "...",
-      "title": "..."
-    }}
-  ]
-}}
-
-Column Role Hints: {json.dumps(roles, ensure_ascii=False)}
-Sample Data: {json.dumps(sample, indent=2, ensure_ascii=False)}
-"""
 
 
 _PDF_REPLACEMENTS = {
@@ -233,18 +171,16 @@ def build_pdf(summary: str, charts: list) -> bytes:
 
 def run_analysis(df: pd.DataFrame, roles: dict, user_prompt: str, instruction: str):
     """Run the Gemini analysis and render charts + PDF. Returns a result dict or None."""
-    raw = ""
     with st.spinner("🔍 Analyzing with Gemini..."):
         try:
-            raw = ask_gemini(build_analysis_prompt(df, roles, user_prompt, instruction))
-            parsed = clean_gemini_json(raw)
-            summary = parsed["summary"]
-            chart_specs = parsed.get("charts", [])
-            if not isinstance(summary, str) or not isinstance(chart_specs, list):
-                raise ValueError("Unexpected response structure.")
+            summary, chart_specs = analyze_dataframe(df, roles, user_prompt, instruction, ask=ask_gemini)
         except Exception as exc:
             logger.exception("Analysis failed")
-            st.error(f"❌ Could not get a valid analysis from Gemini. {exc if isinstance(exc, RuntimeError) else 'Please try again or rephrase your question.'}")
+            if isinstance(exc, (RuntimeError, InsightError)):
+                st.error(f"❌ {exc}")
+            else:
+                st.error("❌ Could not get an analysis from Gemini. Please try again in a moment.")
+            raw = getattr(exc, "raw", "")
             if raw:
                 with st.expander("Raw response"):
                     st.code(raw)
@@ -331,7 +267,9 @@ if st.session_state.get("prompt_lang") != language:
 if st.button("🎲 Generate a sample question"):
     try:
         with st.spinner("Generating..."):
-            st.session_state["user_prompt"] = generate_random_prompt(language)
+            st.session_state["user_prompt"] = generate_sample_question(
+                lang_cfg["instruction"], lang_cfg["default_prompt"], ask=ask_gemini
+            )
         st.success("✅ Sample question generated.")
     except Exception as exc:
         logger.exception("Random prompt generation failed")
