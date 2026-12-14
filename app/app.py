@@ -18,23 +18,20 @@ import random
 import re
 import sys
 import tempfile
-from io import BytesIO
 
 import google.generativeai as genai
 import pandas as pd
-import seaborn as sns
 import streamlit as st
 from dotenv import load_dotenv
 from fpdf import FPDF
-from matplotlib.figure import Figure
 
 # Make the sibling `module` package importable regardless of where the app is launched from.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from module.charts import render_chart, standard_charts  # noqa: E402
 from module.data_utils import (  # noqa: E402
     clean_gemini_json,
     infer_column_roles,
     load_and_clean_data,
-    normalize_column_name,
 )
 
 # --------------------------------------------------------------------------- #
@@ -51,8 +48,6 @@ MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 MAX_CALLS_PER_SESSION = int(os.getenv("MAX_AI_CALLS_PER_SESSION", "25"))
 MAX_CHARTS = 6
-
-sns.set_theme(style="whitegrid")
 
 LANGUAGES = {
     "English": {
@@ -189,41 +184,6 @@ Sample Data: {json.dumps(sample, indent=2, ensure_ascii=False)}
 """
 
 
-def render_chart(df: pd.DataFrame, spec: dict, index: int):
-    """Draw one chart in memory and return (png_bytes, title).
-
-    Uses matplotlib's Figure directly (not pyplot) so concurrent users can't
-    interfere with each other's figures.
-    """
-    chart_type = str(spec.get("chart_type", "")).lower()
-    title = spec.get("title") or f"Chart {index + 1}"
-    x = normalize_column_name(spec.get("x"), df.columns)
-    y = normalize_column_name(spec.get("y"), df.columns)
-    hue = normalize_column_name(spec["hue"], df.columns) if spec.get("hue") else None
-
-    fig = Figure(figsize=(10, 6))
-    ax = fig.subplots()
-
-    if chart_type == "bar":
-        sns.barplot(data=df, x=x, y=y, hue=hue, estimator="sum", errorbar=None, ax=ax)
-    elif chart_type == "line":
-        sns.lineplot(data=df, x=x, y=y, hue=hue, estimator="sum", errorbar=None, ax=ax)
-    elif chart_type == "pie":
-        pie_data = df.groupby(x)[y].sum()
-        ax.pie(pie_data, labels=pie_data.index, autopct="%1.1f%%")
-    else:
-        raise ValueError(f"Unsupported chart type: {chart_type!r}")
-
-    ax.set_title(title)
-    if chart_type != "pie":
-        ax.tick_params(axis="x", labelrotation=45)
-    fig.tight_layout()
-
-    buf = BytesIO()
-    fig.savefig(buf, format="png", dpi=150)
-    return buf.getvalue(), title
-
-
 _PDF_REPLACEMENTS = {
     "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
     "\u2013": "-", "\u2014": "-", "\u2022": "-", "\u2026": "...",
@@ -291,6 +251,10 @@ def run_analysis(df: pd.DataFrame, roles: dict, user_prompt: str, instruction: s
             return None
 
         charts, chart_errors = [], []
+        try:
+            charts.extend(standard_charts(df, roles))
+        except Exception:
+            logger.exception("Standard charts failed")
         for i, spec in enumerate(chart_specs[:MAX_CHARTS]):
             try:
                 charts.append(render_chart(df, spec, i))
