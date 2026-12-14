@@ -2,9 +2,8 @@ streamlit
 pandas
 matplotlib
 seaborn
-fpdf
+fpdf2
 python-dotenv
 google-generativeai
 openpyxl
-tabulate
 chardet
