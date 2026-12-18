@@ -18,7 +18,7 @@ from module.data_utils import clean_gemini_json
 
 logger = logging.getLogger("bi_assistant.insight_engine")
 
-DEFAULT_MODEL = "gemini-2.0-flash"
+DEFAULT_MODEL = "gemini-3.8-flash"
 
 
 class InsightError(Exception):

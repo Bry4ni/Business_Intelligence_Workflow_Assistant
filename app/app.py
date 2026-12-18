@@ -5,7 +5,7 @@ an AI-written summary, charts, and a downloadable PDF report.
 
 Configuration (environment variables, a .env file, or Streamlit secrets):
     GOOGLE_API_KEY             required  - Gemini API key
-    GEMINI_MODEL               optional  - default "gemini-2.0-flash"
+    GEMINI_MODEL               optional  - default "gemini-3.8-flash"
     MAX_UPLOAD_MB              optional  - default 20
     MAX_AI_CALLS_PER_SESSION   optional  - default 25
 """
@@ -43,7 +43,7 @@ logger = logging.getLogger("bi_assistant")
 # Must be the first Streamlit call.
 st.set_page_config(page_title="🌐 BI Assistant", layout="wide")
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 MAX_CALLS_PER_SESSION = int(os.getenv("MAX_AI_CALLS_PER_SESSION", "25"))
 MAX_CHARTS = 6

@@ -124,7 +124,7 @@ def infer_column_roles(df, api_key):
     and so failed results are never cached.
     """
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-2.0-flash"))
+    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.8-flash"))
 
     table_sample = df.head(10).to_csv(index=False)  # CSV avoids the extra 'tabulate' dependency
     prompt = f"""
