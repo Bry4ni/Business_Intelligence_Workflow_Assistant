@@ -5,7 +5,8 @@ an AI-written summary, charts, and a downloadable PDF report.
 
 Configuration (environment variables, a .env file, or Streamlit secrets):
     GOOGLE_API_KEY             required  - Gemini API key
-    GEMINI_MODEL               optional  - default "gemini-3.8-flash"
+    GEMINI_MODEL               optional  - default "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT             optional  - seconds to wait for Gemini, default 120
     MAX_UPLOAD_MB              optional  - default 20
     MAX_AI_CALLS_PER_SESSION   optional  - default 25
 """
@@ -43,7 +44,6 @@ logger = logging.getLogger("bi_assistant")
 # Must be the first Streamlit call.
 st.set_page_config(page_title="🌐 BI Assistant", layout="wide")
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
 MAX_CALLS_PER_SESSION = int(os.getenv("MAX_AI_CALLS_PER_SESSION", "25"))
 MAX_CHARTS = 6
@@ -116,7 +116,7 @@ def load_dataframe(file_bytes: bytes, suffix: str) -> pd.DataFrame:
             os.remove(tmp_path)
 
 
-@st.cache_data(show_spinner="Inferring column roles...", max_entries=10, ttl=3600)
+@st.cache_data(show_spinner="Inferring column roles...", max_entries=10, ttl=600)
 def get_column_roles(df: pd.DataFrame, _api_key: str) -> dict:
     return infer_column_roles(df, _api_key)
 
@@ -130,6 +130,8 @@ def run_analysis(df: pd.DataFrame, roles: dict, user_prompt: str, instruction: s
             logger.exception("Analysis failed")
             if isinstance(exc, (RuntimeError, InsightError)):
                 st.error(f"❌ {exc}")
+            elif type(exc).__name__ == "DeadlineExceeded":
+                st.error("❌ Gemini took too long to respond. Please try again.")
             else:
                 st.error("❌ Could not get an analysis from Gemini. Please try again in a moment.")
             raw = getattr(exc, "raw", "")
@@ -212,6 +214,13 @@ except Exception as exc:
     with st.expander("Technical details"):
         st.code(f"{type(exc).__name__}: {str(exc)[:500]}".replace(API_KEY, "<key>"))
     inferred_roles = {}
+
+_missing_roles = [role for role in ("Revenue", "Product", "Region", "Month") if not inferred_roles.get(role)]
+if inferred_roles and _missing_roles:
+    st.caption(
+        "ℹ️ Couldn't identify: " + ", ".join(_missing_roles)
+        + ". Standard charts that need those columns are skipped; AI-suggested charts still work."
+    )
 
 # Reset the question box to the default when the language changes.
 if st.session_state.get("prompt_lang") != language:

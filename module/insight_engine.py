@@ -10,15 +10,17 @@ import logging
 import os
 import random
 import re
+import time
 
 import google.generativeai as genai
 import pandas as pd
+from google.api_core import exceptions as google_exceptions
 
 from module.data_utils import clean_gemini_json
 
 logger = logging.getLogger("bi_assistant.insight_engine")
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
 class InsightError(Exception):
@@ -29,11 +31,28 @@ class InsightError(Exception):
         self.raw = raw
 
 
-def ask_gemini(prompt: str, timeout: int = 90) -> str:
-    """Send one prompt to Gemini and return the reply text."""
+_TRANSIENT_ERRORS = (google_exceptions.ServiceUnavailable, google_exceptions.InternalServerError)
+
+
+def ask_gemini(prompt: str, timeout=None) -> str:
+    """Send one prompt to Gemini and return the reply text.
+
+    The time limit comes from ``GEMINI_TIMEOUT`` (default 120 seconds). Temporary
+    server errors are retried once; a timeout is not retried.
+    """
+    timeout = timeout or int(os.getenv("GEMINI_TIMEOUT", "120"))
     model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", DEFAULT_MODEL))
-    response = model.generate_content(prompt, request_options={"timeout": timeout})
-    return response.text.strip()
+    for attempt in (1, 2):
+        try:
+            response = model.generate_content(prompt, request_options={"timeout": timeout})
+            return response.text.strip()
+        except _TRANSIENT_ERRORS:
+            if attempt == 2:
+                raise
+            logger.warning("Gemini temporarily unavailable; retrying once")
+            time.sleep(2)
+        except ValueError as exc:  # reply had no text (e.g. blocked or empty)
+            raise InsightError("Gemini returned an empty response. Please try again.") from exc
 
 
 def generate_insight_from_df(df: pd.DataFrame, prompt_template: str) -> str:

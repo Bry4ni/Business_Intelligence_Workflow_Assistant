@@ -117,14 +117,61 @@ def _extract_json(text):
     raise ValueError("Response did not contain valid JSON.")
 
 
-def infer_column_roles(df, api_key):
-    """Ask Gemini which columns play the Revenue / Product / Region / Month roles.
+_ROLE_KEYWORDS = {
+    "Revenue": ("revenue", "sales", "turnover", "income", "amount"),
+    "Product": ("product", "item", "sku", "goods", "service"),
+    "Region": ("region", "area", "country", "territory", "state", "city", "location", "market", "branch", "store"),
+    "Month": ("month", "date", "period", "time"),
+}
 
-    Raises on failure (rather than returning {}) so callers can show a warning
-    and so failed results are never cached.
+
+def _name_tokens(column):
+    """Split a column name into lowercase words ('UnitPrice' -> ['unit', 'price'])."""
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(column))
+    return re.findall(r"[a-z]+", spaced.lower())
+
+
+def _looks_numeric(series):
+    """True for numeric columns and for text like '$1,200' that is really numbers."""
+    if pd.api.types.is_numeric_dtype(series):
+        return True
+    cleaned = pd.to_numeric(series.astype(str).str.replace(r"[^0-9.\-]", "", regex=True), errors="coerce")
+    return bool(cleaned.notna().mean() >= 0.8)
+
+
+def guess_column_roles(df):
+    """Find the Revenue / Product / Region / Month columns from their names (no AI needed).
+
+    Returns a dict with all four roles; a role is None when no column clearly fits.
     """
+    roles, used = {}, set()
+    for role in ROLE_NAMES:
+        found = None
+        for keyword in _ROLE_KEYWORDS[role]:
+            for column in df.columns:
+                if column in used:
+                    continue
+                tokens = _name_tokens(column)
+                if keyword not in tokens and keyword + "s" not in tokens:
+                    continue
+                if role == "Revenue" and not _looks_numeric(df[column]):
+                    continue
+                if role in ("Product", "Region") and pd.api.types.is_numeric_dtype(df[column]):
+                    continue
+                found = column
+                break
+            if found:
+                break
+        roles[role] = found
+        if found:
+            used.add(found)
+    return roles
+
+
+def _ask_gemini_for_roles(df, api_key):
+    """Ask Gemini which columns play each role. Raises if the call or reply fails."""
     genai.configure(api_key=api_key)
-    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.8-flash"))
+    model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
 
     table_sample = df.head(10).to_csv(index=False)  # CSV avoids the extra 'tabulate' dependency
     prompt = f"""
@@ -149,13 +196,33 @@ Respond ONLY in this JSON format:
 Table (CSV):
 {table_sample}
 """
-    response = model.generate_content(prompt, request_options={"timeout": 60})
+    timeout = int(os.getenv("GEMINI_TIMEOUT", "120"))
+    response = model.generate_content(prompt, request_options={"timeout": timeout})
     roles = _extract_json(response.text)
     if not isinstance(roles, dict):
         raise ValueError("Column roles response was not a JSON object.")
-
-    # Keep only columns that really exist in the data.
     return {role: _match_column(roles.get(role), df.columns) for role in ROLE_NAMES}
+
+
+def infer_column_roles(df, api_key):
+    """Work out which columns are Revenue / Product / Region / Month.
+
+    Column names are checked first (instant and free). Gemini is only asked when
+    some role can't be found that way, and if that call fails the name-based
+    guesses are returned, so a slow or failing AI never blocks the app.
+    """
+    roles = guess_column_roles(df)
+    if all(roles.values()):
+        return roles
+    try:
+        ai_roles = _ask_gemini_for_roles(df, api_key)
+    except Exception as exc:
+        logger.warning("AI column-role inference failed (%s: %s); using name-based guesses only", type(exc).__name__, exc)
+        return roles
+    for role in ROLE_NAMES:
+        if not roles[role]:
+            roles[role] = ai_roles.get(role)
+    return roles
 
 
 def clean_gemini_json(response_text):
