@@ -206,9 +206,11 @@ try:
     inferred_roles = get_column_roles(df, API_KEY)
     with st.expander("🔍 Inferred column roles"):
         st.json(inferred_roles)
-except Exception:
+except Exception as exc:
     logger.exception("Role inference failed")
     st.warning("⚠️ Column role inference failed; continuing without it.")
+    with st.expander("Technical details"):
+        st.code(f"{type(exc).__name__}: {str(exc)[:500]}".replace(API_KEY, "<key>"))
     inferred_roles = {}
 
 # Reset the question box to the default when the language changes.
